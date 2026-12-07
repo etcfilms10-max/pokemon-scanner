@@ -10,6 +10,7 @@ Todo es gratis: no hay servidor propio, ni claves, ni cobros.
    Busca el número de colección (ej. `025/165`) y el nombre.
 3. **Identificación:** con el número busca en [TCGdex](https://tcgdex.dev) las expansiones que tienen ese total de cartas, y usa el nombre leído para escoger la correcta. Si hay duda, te muestra las opciones con imagen para que elijas.
 4. **Precio:** TCGdex trae precios de TCGplayer (USD) y Cardmarket (EUR) por variante (normal, holo, reverse holo, 1ª edición).
+   Todo se muestra en dólares y en pesos mexicanos, con el tipo de cambio del día de [ExchangeRate-API](https://www.exchangerate-api.com) (gratis, sin clave; se guarda 12 horas en el teléfono).
 5. **Colección:** puedes guardar cartas y ver el total. Se guarda solo en ese navegador/teléfono.
 
 Si el escaneo falla, la pestaña **Buscar** permite buscar por nombre (inglés o español) y número.

@@ -1,6 +1,7 @@
 import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js';
 import { identify, searchByName, getCard, getSets, imageUrl } from './api.js';
 import { readCard, warmUp } from './ocr.js';
+import { loadRates, toUSD, toMXN, currentRate } from './fx.js';
 
 const $ = (sel) => document.querySelector(sel);
 const CARD_RATIO = 63 / 88; // ancho / alto de una carta
@@ -36,6 +37,15 @@ function money(amount, currency) {
   return new Intl.NumberFormat('es-MX', { style: 'currency', currency, currencyDisplay: 'code' }).format(amount);
 }
 
+/** Cantidad en su moneda y, abajo, el equivalente en pesos mexicanos. */
+function dual(amount, currency) {
+  const mxn = toMXN(amount, currency);
+  return el('span', { class: 'dual' },
+    money(amount, currency),
+    mxn && amount > 0 ? el('small', {}, `≈ ${money(mxn, 'MXN')}`) : null
+  );
+}
+
 function setStatus(text) {
   if (text) {
     $('#status-text').textContent = text;
@@ -60,7 +70,7 @@ function show(view) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tabFor));
   if (view === 'scan') startCamera();
   else stopCamera();
-  if (view === 'collection') renderCollection();
+  if (view === 'collection') loadRates().then(renderCollection);
   window.scrollTo({ top: 0 });
 }
 
@@ -228,6 +238,7 @@ async function openDetail(cardOrSummary, hasAlternatives = false) {
       setStatus('Buscando precio…');
       card = await getCard(card.id);
     }
+    await loadRates();
     setStatus(null);
     if (!card) throw new Error('No encontré los datos de esa carta');
 
@@ -270,9 +281,19 @@ function renderPrices() {
   );
 
   const head = headlinePrice(v);
-  $('#price-main').textContent = head ? money(head.amount, head.currency) : 'Sin precio';
+  // Mostramos siempre dólares y pesos; si el precio viene en euros, lo convertimos
+  const usd = head ? toUSD(head.amount, head.currency) : null;
+  const mxn = head ? toMXN(head.amount, head.currency) : null;
+  $('#price-main').textContent = !head
+    ? 'Sin precio'
+    : usd !== null
+      ? `${head.currency === 'USD' ? '' : '≈ '}${money(usd, 'USD')}`
+      : money(head.amount, head.currency);
+  $('#price-mxn').textContent = mxn !== null ? `≈ ${money(mxn, 'MXN')}` : '';
+  const rate = currentRate();
   $('#price-source').textContent = head
-    ? `${v.label} · ${head.source}`
+    ? `${v.label} · ${head.source}${head.currency === 'EUR' ? ', convertido de euros' : ''}` +
+      (rate ? ` · Tipo de cambio: 1 USD = ${rate.toFixed(2)} MXN` : '')
     : 'No hay precios publicados para esta carta. Puede ser muy nueva, rara o de una edición sin mercado.';
 
   const rows = [];
@@ -281,16 +302,16 @@ function renderPrices() {
       ? el('a', { href: `https://www.tcgplayer.com/product/${v.usd.productId}`, target: '_blank', rel: 'noopener' }, 'ver')
       : null;
     rows.push(el('tr', {}, el('th', { colspan: 2 }, 'TCGplayer (EE. UU.) ', link)));
-    rows.push(el('tr', {}, el('td', {}, 'Más bajo'), el('td', {}, money(v.usd.low, 'USD'))));
-    rows.push(el('tr', {}, el('td', {}, 'Mercado'), el('td', {}, money(v.usd.market, 'USD'))));
-    rows.push(el('tr', {}, el('td', {}, 'Medio'), el('td', {}, money(v.usd.mid, 'USD'))));
-    rows.push(el('tr', {}, el('td', {}, 'Más alto publicado'), el('td', {}, money(v.usd.high, 'USD'))));
+    rows.push(el('tr', {}, el('td', {}, 'Más bajo'), el('td', {}, dual(v.usd.low, 'USD'))));
+    rows.push(el('tr', {}, el('td', {}, 'Mercado'), el('td', {}, dual(v.usd.market, 'USD'))));
+    rows.push(el('tr', {}, el('td', {}, 'Medio'), el('td', {}, dual(v.usd.mid, 'USD'))));
+    rows.push(el('tr', {}, el('td', {}, 'Más alto publicado'), el('td', {}, dual(v.usd.high, 'USD'))));
   }
   if (v?.eur) {
     rows.push(el('tr', {}, el('th', { colspan: 2 }, 'Cardmarket (Europa)')));
-    rows.push(el('tr', {}, el('td', {}, 'Más bajo'), el('td', {}, money(v.eur.low, 'EUR'))));
-    rows.push(el('tr', {}, el('td', {}, 'Tendencia'), el('td', {}, money(v.eur.trend, 'EUR'))));
-    rows.push(el('tr', {}, el('td', {}, 'Promedio 30 días'), el('td', {}, money(v.eur.avg30, 'EUR'))));
+    rows.push(el('tr', {}, el('td', {}, 'Más bajo'), el('td', {}, dual(v.eur.low, 'EUR'))));
+    rows.push(el('tr', {}, el('td', {}, 'Tendencia'), el('td', {}, dual(v.eur.trend, 'EUR'))));
+    rows.push(el('tr', {}, el('td', {}, 'Promedio 30 días'), el('td', {}, dual(v.eur.avg30, 'EUR'))));
   }
   $('#price-table').replaceChildren(...rows);
 
@@ -348,10 +369,19 @@ function renderCollection() {
   const items = loadCollection();
   $('#collection-empty').hidden = items.length > 0;
 
-  const totals = {};
-  for (const it of items) totals[it.currency] = (totals[it.currency] || 0) + it.amount;
-  const parts = Object.entries(totals).map(([cur, amt]) => money(amt, cur));
-  $('#collection-total').textContent = parts.length ? parts.join(' + ') : '—';
+  // Total en dólares (lo que venga en euros se convierte) y su equivalente en pesos
+  let totalUSD = 0;
+  let missing = 0;
+  for (const it of items) {
+    const usd = toUSD(it.amount, it.currency);
+    if (usd === null) missing++;
+    else totalUSD += usd;
+  }
+  $('#collection-total').textContent = items.length ? money(totalUSD, 'USD') : '—';
+  const totalMXN = toMXN(totalUSD, 'USD');
+  $('#collection-total-mxn').textContent = items.length && totalMXN !== null
+    ? `≈ ${money(totalMXN, 'MXN')}${missing ? ` (sin contar ${missing} carta${missing === 1 ? '' : 's'})` : ''}`
+    : '';
 
   $('#collection-list').replaceChildren(
     ...items
@@ -364,7 +394,7 @@ function renderCollection() {
             el('b', {}, it.name),
             el('span', { class: 'muted small' }, `${it.set} · ${it.number} · ${it.variant}`)
           ),
-          el('div', { class: 'price' }, money(it.amount, it.currency)),
+          el('div', { class: 'price' }, dual(it.amount, it.currency)),
           el('button', {
             class: 'link-danger',
             'aria-label': `Quitar ${it.name}`,
@@ -437,6 +467,7 @@ function init() {
 
   // Precargas en segundo plano
   getSets().catch(() => {});
+  loadRates();
   if (window.Tesseract) warmUp();
   else window.addEventListener('load', () => window.Tesseract && warmUp());
 }
