@@ -11,9 +11,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=6" />
+  <link rel="stylesheet" href="styles.css?v=7" />
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
-  <script type="module" src="js/app.js?v=6"></script>
+  <script type="module" src="js/app.js?v=7"></script>
 </head>
 <body>
   <header class="topbar">
@@ -72,6 +72,8 @@
         <img id="debug-img" alt="Foto que tomó la app" />
         <p class="muted small">Texto que leí:</p>
         <pre id="debug-text"></pre>
+        <p class="muted small">Pasos (mándame captura de esto si algo falla):</p>
+        <pre id="debug-log"></pre>
       </div>
       <div class="actions">
         <button id="btn-retry-lookup" class="primary" hidden>Intentar de nuevo</button>

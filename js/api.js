@@ -1,5 +1,5 @@
 // Acceso a TCGdex (https://tcgdex.dev): datos de cartas y precios, gratis y sin clave.
-import { nameScore } from './match.js?v=6';
+import { nameScore } from './match.js?v=7';
 
 const BASE = 'https://api.tcgdex.net/v2';
 
@@ -26,7 +26,15 @@ async function getJson(url) {
   let lastProblem = '';
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
-      const res = await fetch(url);
+      // Si TCGdex no contesta en 12 s, cortamos y reintentamos (si no, se queda esperando para siempre)
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      let res;
+      try {
+        res = await fetch(url, { signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
       if (res.status === 404) {
         memo.set(url, null);
         return null;

@@ -1,12 +1,12 @@
-import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js?v=6';
-import { identify, searchByName, getCard, getSets, imageUrl, ApiError } from './api.js?v=6';
-import { readCard, warmUp } from './ocr.js?v=6';
-import { loadRates, toUSD, toMXN, currentRate } from './fx.js?v=6';
+import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js?v=7';
+import { identify, searchByName, getCard, getSets, imageUrl, ApiError } from './api.js?v=7';
+import { readCard, warmUp, release } from './ocr.js?v=7';
+import { loadRates, toUSD, toMXN, currentRate } from './fx.js?v=7';
 
 const $ = (sel) => document.querySelector(sel);
 const CARD_RATIO = 63 / 88; // ancho / alto de una carta
 const STORAGE_KEY = 'pkm-coleccion';
-const APP_VERSION = '6 · 6 dic 2026';
+const APP_VERSION = '7 · 6 dic 2026';
 
 const state = {
   stream: null,
@@ -15,7 +15,25 @@ const state = {
   variants: [],
   variantIndex: 0,
   lastNumber: null,
+  log: [], // pasos del último escaneo, para el diagnóstico en pantalla
+  logStart: 0,
+  scans: 0,
+  lastVideoTime: null, // tiempo del video en la última foto, para detectar video congelado
 };
+
+/** Anota un paso del escaneo con el tiempo transcurrido. */
+function log(msg) {
+  const t = state.logStart ? ((performance.now() - state.logStart) / 1000).toFixed(1) : '0.0';
+  state.log.push(`${t}s ${msg}`);
+  console.log('[escaneo]', msg);
+}
+
+function resetLog(origin) {
+  state.scans++;
+  state.log = [];
+  state.logStart = performance.now();
+  log(`escaneo #${state.scans} (${origin}) · versión ${APP_VERSION}`);
+}
 
 // ---------- utilidades de interfaz ----------
 
@@ -220,6 +238,7 @@ function brightness(canvas) {
   const ctx = small.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(canvas, 0, 0, 32, 32);
   const d = ctx.getImageData(0, 0, 32, 32).data;
+  release(small);
   let sum = 0;
   for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
   return sum / (d.length / 4);
@@ -297,10 +316,13 @@ async function processImage(canvas) {
   $('#btn-capture').disabled = true;
   try {
     setStatus('Preparando el lector…');
-    const { numberText, fullText } = await readCard(canvas, setStatus);
-    state.debug = { image: thumbnail(canvas), text: `${numberText}\n---\n${fullText}`.trim() };
+    log(`foto ${canvas.width}x${canvas.height}`);
+    state.debug = { image: thumbnail(canvas), text: '' };
+    const { numberText, fullText } = await readCard(canvas, setStatus, log);
+    release(canvas);
+    state.debug.text = `${numberText}\n---\n${fullText}`.trim();
     const numbers = parseCollectionNumbers(`${numberText}\n${fullText}`);
-    console.log('[OCR] número:', JSON.stringify(numberText), '\n[OCR] completo:', JSON.stringify(fullText), '\n[OCR] pares:', numbers);
+    log(`números encontrados: ${numbers.map((n) => `${n.num}/${n.total}`).join(', ') || 'ninguno'}`);
 
     state.lastNumber = numbers[0] || null;
     if (!numbers.length) {
@@ -312,8 +334,9 @@ async function processImage(canvas) {
     await lookUp(numbers, fullText);
   } catch (err) {
     console.error(err);
+    log(`ERROR: ${err.message}`);
     setStatus(null);
-    showResults([], `Algo falló al leer la carta (${err.message}). Intenta de nuevo.`);
+    showResults([], `Algo falló al leer la carta (${err.message}). Intenta de nuevo.`, { debug: true });
   } finally {
     state.busy = false;
     $('#btn-capture').disabled = !state.stream;
@@ -327,6 +350,7 @@ async function lookUp(numbers, fullText) {
     setStatus('Buscando la carta…');
     const matches = await identify(numbers, fullText);
     setStatus(null);
+    log(`TCGdex: ${matches.length} carta(s): ${matches.slice(0, 3).map((m) => m.card.name).join(', ')}`);
 
     const cards = matches.map((m) => m.card);
     // Preparamos la lista por si la carta que abrimos no es la correcta
@@ -340,12 +364,13 @@ async function lookUp(numbers, fullText) {
     if (clearWinner) openDetail(best.card, matches.length > 1);
   } catch (err) {
     console.error(err);
+    log(`ERROR al buscar: ${err.message}`);
     setStatus(null);
     if (err instanceof ApiError) {
       showResults([], `Leí el número ${n.num}/${n.total}, pero la base de cartas (TCGdex) no respondió; a veces se satura unos segundos. Toca “Intentar de nuevo”.`,
-        { emptyTitle: 'Sin respuesta de la base de cartas', retry: true });
+        { emptyTitle: 'Sin respuesta de la base de cartas', retry: true, debug: true });
     } else {
-      showResults([], `Algo falló al buscar la carta (${err.message}).`, { retry: true });
+      showResults([], `Algo falló al buscar la carta (${err.message}).`, { retry: true, debug: true });
     }
   }
 }
@@ -367,6 +392,7 @@ function showResults(cards, subtitle, { title = '¿Cuál es tu carta?', emptyTit
   if (showDebug) {
     $('#debug-img').src = state.debug.image;
     $('#debug-text').textContent = state.debug.text.slice(0, 800) || '(nada)';
+    $('#debug-log').textContent = state.log.join('\n');
   }
   $('#results-sub').textContent = subtitle;
   $('#btn-retry-lookup').hidden = !retry;
@@ -416,6 +442,7 @@ async function openDetail(cardOrSummary, hasAlternatives = false) {
     show('detail');
   } catch (err) {
     console.error(err);
+    log(`ERROR al abrir la carta: ${err.message}`);
     setStatus(null);
     toast(err.message);
   }
@@ -596,15 +623,26 @@ function init() {
 
   $('#btn-capture').addEventListener('click', async () => {
     if (!state.frame || state.busy) return;
+    resetLog('cámara');
     const video = $('#video');
+    const track = state.stream?.getVideoTracks()[0];
+    log(`cámara: pista ${track?.readyState ?? 'ninguna'}, video ${video.videoWidth}x${video.videoHeight}, ` +
+      `listo ${video.readyState}, pausado ${video.paused}, t=${video.currentTime.toFixed(1)}`);
     const frame = cameraLive() && video.readyState >= 2 ? captureFrame() : null;
-    if (!frame || brightness(frame) < 8) {
-      // La cámara se trabó o dio un cuadro negro: la reiniciamos
+    const light = frame ? brightness(frame) : 0;
+    // Si el video no avanzó desde la foto anterior, está congelado (iPhone lo pausa al ocultarlo)
+    const frozen = frame && state.lastVideoTime !== null && video.currentTime === state.lastVideoTime;
+    if (frame) log(`brillo ${light.toFixed(0)}${frozen ? ', video congelado' : ''}`);
+    if (!frame || light < 8 || frozen) {
+      // La cámara se trabó, dio un cuadro negro o se quedó congelada: la reiniciamos
+      release(frame);
+      state.lastVideoTime = null;
       toast('Reiniciando la cámara…');
       await restartCamera();
       toast('Listo, intenta de nuevo');
       return;
     }
+    state.lastVideoTime = video.currentTime;
     processImage(frame);
   });
 
@@ -613,6 +651,7 @@ function init() {
     e.target.value = '';
     if (!file) return;
     try {
+      resetLog('foto');
       processImage(await loadFile(file));
     } catch (err) {
       toast(err.message);
@@ -637,6 +676,10 @@ function init() {
     if (document.hidden) stopCamera();
     else if ($('#view-scan').classList.contains('active')) ensureCamera();
   });
+
+  // Cualquier error inesperado queda en el diagnóstico y se avisa en pantalla
+  window.addEventListener('error', (e) => { log(`ERROR JS: ${e.message}`); toast(`Error: ${e.message}`); });
+  window.addEventListener('unhandledrejection', (e) => { log(`ERROR: ${e.reason?.message || e.reason}`); });
 
   $('#app-version').textContent = APP_VERSION;
   updateCount();
