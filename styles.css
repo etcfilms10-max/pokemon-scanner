@@ -229,3 +229,8 @@ input[type="text"] {
 
 footer { text-align: center; padding: 16px; }
 footer a { color: var(--muted); }
+
+/* Diagnóstico cuando no se pudo leer la carta */
+.scan-debug { background: var(--panel); border-radius: var(--radius); padding: 12px; margin-top: 12px; }
+.scan-debug img { display: block; width: 180px; max-width: 100%; border-radius: 8px; margin: 8px auto; }
+.scan-debug pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; color: var(--muted); max-height: 160px; overflow: auto; margin: 0; }

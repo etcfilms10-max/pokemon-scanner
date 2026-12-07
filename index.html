@@ -11,9 +11,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon.svg" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=5" />
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/app.js?v=5"></script>
 </head>
 <body>
   <header class="topbar">
@@ -67,6 +67,12 @@
       <h2 id="results-title">¿Cuál es tu carta?</h2>
       <p id="results-sub" class="muted"></p>
       <div id="results-grid" class="grid"></div>
+      <div id="scan-debug" class="scan-debug" hidden>
+        <p class="small"><b>Esto es lo que vio la cámara.</b> Si se ve borroso, aleja un poco la carta (unos 15–20 cm) y espera a que enfoque; si hay reflejo, inclínala.</p>
+        <img id="debug-img" alt="Foto que tomó la app" />
+        <p class="muted small">Texto que leí:</p>
+        <pre id="debug-text"></pre>
+      </div>
       <div class="actions">
         <button id="btn-retry-lookup" class="primary" hidden>Intentar de nuevo</button>
         <button id="btn-not-found" class="secondary">No está aquí, buscar a mano</button>
@@ -118,6 +124,6 @@
   </div>
   <div id="toast" class="toast" hidden></div>
 
-  <footer class="muted small">Datos y precios: <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a> (TCGplayer y Cardmarket). Tipo de cambio: <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">ExchangeRate-API</a>. Estimados, no son ofertas de compra.</footer>
+  <footer class="muted small">Datos y precios: <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a> (TCGplayer y Cardmarket). Tipo de cambio: <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">ExchangeRate-API</a>. Estimados, no son ofertas de compra.<br />Versión <span id="app-version"></span></footer>
 </body>
 </html>

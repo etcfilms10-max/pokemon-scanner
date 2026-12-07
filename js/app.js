@@ -1,11 +1,12 @@
-import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js';
-import { identify, searchByName, getCard, getSets, imageUrl, ApiError } from './api.js';
-import { readCard, warmUp } from './ocr.js';
-import { loadRates, toUSD, toMXN, currentRate } from './fx.js';
+import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js?v=5';
+import { identify, searchByName, getCard, getSets, imageUrl, ApiError } from './api.js?v=5';
+import { readCard, warmUp } from './ocr.js?v=5';
+import { loadRates, toUSD, toMXN, currentRate } from './fx.js?v=5';
 
 const $ = (sel) => document.querySelector(sel);
 const CARD_RATIO = 63 / 88; // ancho / alto de una carta
 const STORAGE_KEY = 'pkm-coleccion';
+const APP_VERSION = '5 · 6 dic 2026';
 
 const state = {
   stream: null,
@@ -240,13 +241,14 @@ async function processImage(canvas) {
   try {
     setStatus('Preparando el lector…');
     const { numberText, fullText } = await readCard(canvas, setStatus);
+    state.debug = { image: thumbnail(canvas), text: `${numberText}\n---\n${fullText}`.trim() };
     const numbers = parseCollectionNumbers(`${numberText}\n${fullText}`);
     console.log('[OCR] número:', JSON.stringify(numberText), '\n[OCR] completo:', JSON.stringify(fullText), '\n[OCR] pares:', numbers);
 
     state.lastNumber = numbers[0] || null;
     if (!numbers.length) {
       setStatus(null);
-      showResults([], 'No pude leer el número de la carta. Intenta con más luz y sin reflejos, o búscala a mano.');
+      showResults([], 'No pude leer el número de la carta (abajo, ej. 025/165). Intenta con más luz y sin reflejos, o búscala a mano.', { debug: true });
       return;
     }
     state.lastRead = { numbers, fullText };
@@ -273,7 +275,8 @@ async function lookUp(numbers, fullText) {
     // Preparamos la lista por si la carta que abrimos no es la correcta
     showResults(cards, cards.length
       ? `Leí el número ${n.num}/${n.total}. Toca la que se parezca a tu carta.`
-      : `Leí ${n.num}/${n.total}, pero no encontré esa carta. Puedes buscarla a mano.`);
+      : `Leí ${n.num}/${n.total}, pero no encontré esa carta. Puede que haya leído mal algún dígito; intenta de nuevo o búscala a mano.`,
+      { debug: !cards.length });
 
     const [best, second] = matches;
     const clearWinner = best && (matches.length === 1 || (best.name >= 0.75 && (!second || second.name < 0.5)));
@@ -290,8 +293,24 @@ async function lookUp(numbers, fullText) {
   }
 }
 
-function showResults(cards, subtitle, { title = '¿Cuál es tu carta?', emptyTitle = 'No encontré la carta', retry = false } = {}) {
+/** Copia chica de la foto para mostrarla en pantalla. */
+function thumbnail(canvas) {
+  const w = 360;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = Math.round((canvas.height / canvas.width) * w);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8);
+}
+
+function showResults(cards, subtitle, { title = '¿Cuál es tu carta?', emptyTitle = 'No encontré la carta', retry = false, debug = false } = {}) {
   $('#results-title').textContent = cards.length ? title : emptyTitle;
+  const showDebug = debug && state.debug;
+  $('#scan-debug').hidden = !showDebug;
+  if (showDebug) {
+    $('#debug-img').src = state.debug.image;
+    $('#debug-text').textContent = state.debug.text.slice(0, 800) || '(nada)';
+  }
   $('#results-sub').textContent = subtitle;
   $('#btn-retry-lookup').hidden = !retry;
   const grid = $('#results-grid');
@@ -548,6 +567,7 @@ function init() {
   $('#btn-add').addEventListener('click', addCurrent);
   window.addEventListener('resize', layoutCamera);
 
+  $('#app-version').textContent = APP_VERSION;
   updateCount();
   show('scan');
 
