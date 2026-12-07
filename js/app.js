@@ -76,28 +76,86 @@ function show(view) {
 
 // ---------- cámara ----------
 
-async function startCamera() {
-  if (state.stream) return;
-  if (!navigator.mediaDevices?.getUserMedia) {
-    $('#camera-off').hidden = false;
-    return;
+// Navegadores dentro de otras apps (Instagram, Facebook, Gmail, Google, TikTok…) suelen bloquear la cámara
+const IN_APP_BROWSER = /FBAN|FBAV|FB_IAB|Instagram|Line\/|GSA\/|Twitter|TikTok|musical_ly|Snapchat|LinkedInApp|Messenger|WhatsApp|Gmail/i;
+const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/** Explica en español por qué no abrió la cámara y qué hacer. */
+function cameraProblem(reason, code = '') {
+  const help = {
+    'in-app': 'Parece que abriste el link dentro de otra app (Instagram, Facebook, Gmail, Google…), y esas apps no dejan usar la cámara. ' +
+      'Toca el menú (··· o el ícono de compartir) y elige “Abrir en Safari” o “Abrir en el navegador”.',
+    insecure: 'La página tiene que abrirse con https:// para poder usar la cámara.',
+    unsupported: 'Este navegador no permite usar la cámara en páginas web. Ábrela en Safari (iPhone) o Chrome (Android).',
+    denied: IS_IOS
+      ? 'El permiso de cámara está bloqueado. En Safari toca “aA” (o el ícono a la izquierda de la dirección) → Ajustes del sitio web → Cámara → Permitir. ' +
+        'También revisa Ajustes del iPhone → Safari → Cámara → Preguntar o Permitir. Luego toca “Activar cámara”.'
+      : 'El permiso de cámara está bloqueado. Toca el candado junto a la dirección → Permisos → Cámara → Permitir, y luego “Activar cámara”.',
+    busy: 'Otra app está usando la cámara (videollamada, otra pestaña…). Ciérrala y toca “Activar cámara”.',
+    notfound: 'No encontré ninguna cámara en este dispositivo.',
+    other: 'Algo falló al abrir la cámara. Toca “Activar cámara” para intentar de nuevo.',
+  }[reason];
+  $('#camera-help').textContent = help;
+  $('#camera-code').textContent = code ? `Código: ${code}` : '';
+  $('#camera-off').hidden = false;
+  $('#btn-capture').disabled = true;
+}
+
+async function openStream() {
+  // Primero pedimos buena resolución; si el teléfono no la acepta, algo más sencillo
+  const attempts = [
+    { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    { facingMode: 'environment' },
+    true,
+  ];
+  let lastError;
+  for (const video of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: false, video });
+    } catch (err) {
+      lastError = err;
+      // Si el usuario negó el permiso, no tiene caso seguir intentando
+      if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') break;
+    }
   }
+  throw lastError;
+}
+
+async function startCamera() {
+  if (state.stream || state.cameraStarting) return;
+  if (!window.isSecureContext) return cameraProblem('insecure');
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return cameraProblem(IN_APP_BROWSER.test(navigator.userAgent) ? 'in-app' : 'unsupported', 'sin mediaDevices');
+  }
+  state.cameraStarting = true;
   try {
-    state.stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-    });
+    const stream = await openStream();
+    if (!$('#view-scan').classList.contains('active')) {
+      // El usuario se cambió de pestaña mientras esperábamos el permiso
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    state.stream = stream;
     const video = $('#video');
-    video.srcObject = state.stream;
-    await video.play().catch(() => {});
+    video.srcObject = stream;
+    video.play().catch(() => {});
     $('#camera-off').hidden = true;
     $('#btn-capture').disabled = false;
     if (video.videoWidth) layoutCamera();
     else video.addEventListener('loadedmetadata', layoutCamera, { once: true });
   } catch (err) {
     console.warn('Cámara no disponible:', err);
-    $('#camera-off').hidden = false;
-    $('#btn-capture').disabled = true;
+    const name = err?.name || 'Error';
+    const reason =
+      name === 'NotAllowedError' || name === 'SecurityError'
+        ? IN_APP_BROWSER.test(navigator.userAgent) ? 'in-app' : 'denied'
+        : name === 'NotReadableError' || name === 'AbortError' ? 'busy'
+        : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'notfound'
+        : 'other';
+    cameraProblem(reason, `${name}${err?.message ? ' – ' + err.message : ''}`);
+  } finally {
+    state.cameraStarting = false;
   }
 }
 
@@ -435,6 +493,8 @@ async function runSearch(event) {
 function init() {
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => show(t.dataset.view)));
   document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => show(b.dataset.go)));
+
+  $('#btn-camera-retry').addEventListener('click', startCamera);
 
   $('#btn-capture').addEventListener('click', () => {
     if (!state.frame) return;

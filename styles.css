@@ -13,6 +13,9 @@
 
 * { box-sizing: border-box; }
 
+/* Lo oculto siempre se oculta, aunque otra regla le ponga display */
+[hidden] { display: none !important; }
+
 html, body {
   margin: 0;
   background: var(--bg);
@@ -96,6 +99,7 @@ main { flex: 1; width: 100%; max-width: 760px; margin: 0 auto; padding: 14px 16p
 }
 .frame span {
   margin-bottom: -34px;
+  white-space: nowrap;
   font-size: 13px;
   background: rgba(0, 0, 0, .6);
   padding: 3px 10px;
@@ -107,10 +111,14 @@ main { flex: 1; width: 100%; max-width: 760px; margin: 0 auto; padding: 14px 16p
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 24px;
+  gap: 6px;
+  padding: 20px;
+  overflow-y: auto;
   text-align: center;
   background: var(--panel);
 }
+.camera-off p { margin: 0; }
+.camera-off button { margin: 8px auto; }
 
 /* Botones */
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }

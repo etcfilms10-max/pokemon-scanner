@@ -32,8 +32,11 @@
         <video id="video" playsinline muted autoplay></video>
         <div id="frame" class="frame"><span>Pon la carta dentro del marco</span></div>
         <div id="camera-off" class="camera-off" hidden>
-          <p>No se pudo abrir la cámara aquí.</p>
-          <p class="muted">Usa “Tomar o subir foto”. En el celular, la página necesita abrirse con <b>https://</b> para poder usar la cámara en vivo.</p>
+          <p id="camera-msg"><b>No se pudo abrir la cámara.</b></p>
+          <p id="camera-help" class="muted"></p>
+          <button id="btn-camera-retry" class="primary" type="button">Activar cámara</button>
+          <p class="muted small">Mientras tanto puedes usar “Tomar o subir foto”.</p>
+          <p id="camera-code" class="muted small"></p>
         </div>
       </div>
       <div class="actions">
