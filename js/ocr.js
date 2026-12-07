@@ -54,10 +54,8 @@ export async function readCard(source, onProgress = () => {}) {
 
   // 1) Franja inferior ampliada: ahí va el número "025/165"
   onProgress('Leyendo el número de la carta…');
-  await worker.setParameters({
-    tessedit_pageseg_mode: '11',
-    tessedit_char_whitelist: '0123456789/',
-  });
+  // Sin limitar a solo dígitos: si no, el OCR pega los años del copyright con el número
+  await worker.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' });
   const bottom = prepare(source, 0, h * 0.82, w, h * 0.18, 2000);
   const r1 = await worker.recognize(bottom);
 

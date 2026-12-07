@@ -1,5 +1,5 @@
 import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js';
-import { identify, searchByName, getCard, getSets, imageUrl } from './api.js';
+import { identify, searchByName, getCard, getSets, imageUrl, ApiError } from './api.js';
 import { readCard, warmUp } from './ocr.js';
 import { loadRates, toUSD, toMXN, currentRate } from './fx.js';
 
@@ -141,7 +141,7 @@ async function startCamera() {
     video.srcObject = stream;
     video.play().catch(() => {});
     $('#camera-off').hidden = true;
-    $('#btn-capture').disabled = false;
+    $('#btn-capture').disabled = state.busy;
     if (video.videoWidth) layoutCamera();
     else video.addEventListener('loadedmetadata', layoutCamera, { once: true });
   } catch (err) {
@@ -234,6 +234,9 @@ function loadFile(file) {
 // ---------- flujo de escaneo ----------
 
 async function processImage(canvas) {
+  if (state.busy) return; // evita dos escaneos a la vez por doble toque
+  state.busy = true;
+  $('#btn-capture').disabled = true;
   try {
     setStatus('Preparando el lector…');
     const { numberText, fullText } = await readCard(canvas, setStatus);
@@ -246,12 +249,26 @@ async function processImage(canvas) {
       showResults([], 'No pude leer el número de la carta. Intenta con más luz y sin reflejos, o búscala a mano.');
       return;
     }
+    state.lastRead = { numbers, fullText };
+    await lookUp(numbers, fullText);
+  } catch (err) {
+    console.error(err);
+    setStatus(null);
+    showResults([], `Algo falló al leer la carta (${err.message}). Intenta de nuevo.`);
+  } finally {
+    state.busy = false;
+    $('#btn-capture').disabled = !state.stream;
+  }
+}
 
+/** Busca la carta en TCGdex con lo que leyó el OCR. Se puede repetir sin volver a tomar la foto. */
+async function lookUp(numbers, fullText) {
+  const n = numbers[0];
+  try {
     setStatus('Buscando la carta…');
     const matches = await identify(numbers, fullText);
     setStatus(null);
 
-    const n = numbers[0];
     const cards = matches.map((m) => m.card);
     // Preparamos la lista por si la carta que abrimos no es la correcta
     showResults(cards, cards.length
@@ -264,14 +281,19 @@ async function processImage(canvas) {
   } catch (err) {
     console.error(err);
     setStatus(null);
-    toast('Algo falló al leer la carta');
-    showResults([], `Error: ${err.message}. Revisa tu conexión e intenta de nuevo.`);
+    if (err instanceof ApiError) {
+      showResults([], `Leí el número ${n.num}/${n.total}, pero la base de cartas (TCGdex) no respondió; a veces se satura unos segundos. Toca “Intentar de nuevo”.`,
+        { emptyTitle: 'Sin respuesta de la base de cartas', retry: true });
+    } else {
+      showResults([], `Algo falló al buscar la carta (${err.message}).`, { retry: true });
+    }
   }
 }
 
-function showResults(cards, subtitle, title = '¿Cuál es tu carta?') {
-  $('#results-title').textContent = cards.length ? title : 'No encontré la carta';
+function showResults(cards, subtitle, { title = '¿Cuál es tu carta?', emptyTitle = 'No encontré la carta', retry = false } = {}) {
+  $('#results-title').textContent = cards.length ? title : emptyTitle;
   $('#results-sub').textContent = subtitle;
+  $('#btn-retry-lookup').hidden = !retry;
   const grid = $('#results-grid');
   grid.replaceChildren(
     ...cards.map((c) =>
@@ -481,7 +503,7 @@ async function runSearch(event) {
     setStatus(null);
     showResults(results, results.length
       ? `${results.length} resultado${results.length === 1 ? '' : 's'}${results.length === 60 ? ' (mostrando los primeros 60)' : ''}. Toca tu carta.`
-      : 'Sin resultados. Revisa cómo se escribe el nombre (en inglés o español).', 'Resultados');
+      : 'Sin resultados. Revisa cómo se escribe el nombre (en inglés o español).', { title: 'Resultados' });
   } catch (err) {
     setStatus(null);
     toast('No se pudo buscar. Revisa tu conexión.');
@@ -510,6 +532,10 @@ function init() {
     } catch (err) {
       toast(err.message);
     }
+  });
+
+  $('#btn-retry-lookup').addEventListener('click', () => {
+    if (state.lastRead) lookUp(state.lastRead.numbers, state.lastRead.fullText);
   });
 
   $('#btn-not-found').addEventListener('click', () => {

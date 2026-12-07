@@ -30,7 +30,13 @@ export function parseCollectionNumbers(text) {
   const src = text || '';
 
   // Caso normal: "025/165", "58 / 102", a veces el OCR lee la diagonal como | o \
-  for (const m of src.matchAll(/(\d{1,3})\s*[\/|\\⁄]\s*(\d{2,3})(?!\d)/g)) add(m[1], m[2], 3);
+  // Si hay más dígitos pegados antes (ej. "©1995,96,98,99 4/102" leído como "99994/102"),
+  // probamos con los últimos 1, 2 y 3 dígitos; el nombre de la carta decide cuál es.
+  for (const m of src.matchAll(/(\d+)\s*[\/|\\⁄]\s*(\d{2,3})(?!\d)/g)) {
+    const run = m[1];
+    if (run.length <= 3) add(run, m[2], 3);
+    else for (const len of [3, 2, 1]) add(run.slice(-len), m[2], 2);
+  }
 
   // El OCR a veces se come la diagonal o la lee como 1, 7 o l
   for (const m of src.matchAll(/(?<!\d)(\d{3})[17lI](\d{3})(?!\d)/g)) add(m[1], m[2], 1);
