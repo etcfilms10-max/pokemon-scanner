@@ -1,12 +1,12 @@
-import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js?v=5';
-import { identify, searchByName, getCard, getSets, imageUrl, ApiError } from './api.js?v=5';
-import { readCard, warmUp } from './ocr.js?v=5';
-import { loadRates, toUSD, toMXN, currentRate } from './fx.js?v=5';
+import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js?v=6';
+import { identify, searchByName, getCard, getSets, imageUrl, ApiError } from './api.js?v=6';
+import { readCard, warmUp } from './ocr.js?v=6';
+import { loadRates, toUSD, toMXN, currentRate } from './fx.js?v=6';
 
 const $ = (sel) => document.querySelector(sel);
 const CARD_RATIO = 63 / 88; // ancho / alto de una carta
 const STORAGE_KEY = 'pkm-coleccion';
-const APP_VERSION = '5 · 6 dic 2026';
+const APP_VERSION = '6 · 6 dic 2026';
 
 const state = {
   stream: null,
@@ -69,8 +69,11 @@ function show(view) {
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   const tabFor = { scan: 'scan', search: 'search', collection: 'collection' }[view];
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tabFor));
-  if (view === 'scan') startCamera();
-  else stopCamera();
+  // La cámara se abre una sola vez y se queda encendida entre escaneos:
+  // en iPhone, cerrarla y volver a pedirla a veces falla o da imagen negra.
+  clearTimeout(state.idleTimer);
+  if (view === 'scan') ensureCamera();
+  else state.idleTimer = setTimeout(stopCamera, 3 * 60 * 1000); // ahorro de batería si no se usa
   if (view === 'collection') loadRates().then(renderCollection);
   window.scrollTo({ top: 0 });
 }
@@ -138,8 +141,12 @@ async function startCamera() {
       return;
     }
     state.stream = stream;
-    const video = $('#video');
+    const video = freshVideo();
     video.srcObject = stream;
+    // Si iOS corta la cámara (llamada, otra app…), la reabrimos al volver a Escanear
+    stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (state.stream === stream) state.stream = null;
+    });
     video.play().catch(() => {});
     $('#camera-off').hidden = true;
     $('#btn-capture').disabled = state.busy;
@@ -164,8 +171,58 @@ function stopCamera() {
   if (!state.stream) return;
   state.stream.getTracks().forEach((t) => t.stop());
   state.stream = null;
-  $('#video').srcObject = null;
+  freshVideo();
   $('#btn-capture').disabled = true;
+}
+
+/** Cambia el <video> por uno nuevo: Safari a veces se queda con el anterior trabado. */
+function freshVideo() {
+  const old = $('#video');
+  const video = document.createElement('video');
+  video.id = 'video';
+  video.muted = true;
+  video.playsInline = true;
+  video.autoplay = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('muted', '');
+  old.replaceWith(video);
+  return video;
+}
+
+function cameraLive() {
+  const track = state.stream?.getVideoTracks()[0];
+  return Boolean(track && track.readyState === 'live');
+}
+
+/** Si la cámara sigue viva solo la reanuda; si no, la vuelve a abrir. */
+function ensureCamera() {
+  if (cameraLive()) {
+    const video = $('#video');
+    if (video.paused) video.play().catch(() => {});
+    $('#camera-off').hidden = true;
+    $('#btn-capture').disabled = state.busy;
+    return;
+  }
+  if (state.stream) stopCamera();
+  startCamera();
+}
+
+async function restartCamera() {
+  stopCamera();
+  await startCamera();
+}
+
+/** Brillo promedio de una imagen (0 a 255), para detectar cuadros negros. */
+function brightness(canvas) {
+  const small = document.createElement('canvas');
+  small.width = 32;
+  small.height = 32;
+  const ctx = small.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(canvas, 0, 0, 32, 32);
+  const d = ctx.getImageData(0, 0, 32, 32).data;
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
+  return sum / (d.length / 4);
 }
 
 /** Ajusta la caja de la cámara a la proporción real del video y dibuja el marco de la carta. */
@@ -537,9 +594,18 @@ function init() {
 
   $('#btn-camera-retry').addEventListener('click', startCamera);
 
-  $('#btn-capture').addEventListener('click', () => {
-    if (!state.frame) return;
-    processImage(captureFrame());
+  $('#btn-capture').addEventListener('click', async () => {
+    if (!state.frame || state.busy) return;
+    const video = $('#video');
+    const frame = cameraLive() && video.readyState >= 2 ? captureFrame() : null;
+    if (!frame || brightness(frame) < 8) {
+      // La cámara se trabó o dio un cuadro negro: la reiniciamos
+      toast('Reiniciando la cámara…');
+      await restartCamera();
+      toast('Listo, intenta de nuevo');
+      return;
+    }
+    processImage(frame);
   });
 
   $('#file-input').addEventListener('change', async (e) => {
@@ -566,6 +632,11 @@ function init() {
   $('#search-form').addEventListener('submit', runSearch);
   $('#btn-add').addEventListener('click', addCurrent);
   window.addEventListener('resize', layoutCamera);
+  // Al salir de la app se apaga la cámara; al volver se reabre si estás en Escanear
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopCamera();
+    else if ($('#view-scan').classList.contains('active')) ensureCamera();
+  });
 
   $('#app-version').textContent = APP_VERSION;
   updateCount();

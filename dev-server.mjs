@@ -18,6 +18,16 @@ const types = {
 };
 
 createServer(async (req, res) => {
+  // Registro de pruebas: la página manda líneas aquí y salen en esta terminal
+  if (req.method === 'POST' && req.url === '/__log') {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      console.log('[pagina]', body);
+      res.writeHead(204).end();
+    });
+    return;
+  }
   let path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (path.endsWith('/')) path += 'index.html';
   const file = normalize(join(root, path));

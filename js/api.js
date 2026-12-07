@@ -1,5 +1,5 @@
 // Acceso a TCGdex (https://tcgdex.dev): datos de cartas y precios, gratis y sin clave.
-import { nameScore } from './match.js?v=5';
+import { nameScore } from './match.js?v=6';
 
 const BASE = 'https://api.tcgdex.net/v2';
 
