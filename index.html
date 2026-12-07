@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Valor de cartas Pokémon</title>
+  <meta name="theme-color" content="#16181d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Cartas" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Valor de cartas</h1>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-view="scan">Escanear</button>
+      <button class="tab" data-view="search">Buscar</button>
+      <button class="tab" data-view="collection">Colección <span id="collection-count" class="badge" hidden></span></button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Escanear -->
+    <section id="view-scan" class="view active">
+      <div id="camera" class="camera">
+        <video id="video" playsinline muted autoplay></video>
+        <div id="frame" class="frame"><span>Pon la carta dentro del marco</span></div>
+        <div id="camera-off" class="camera-off" hidden>
+          <p>No se pudo abrir la cámara aquí.</p>
+          <p class="muted">Usa “Tomar o subir foto”. En el celular, la página necesita abrirse con <b>https://</b> para poder usar la cámara en vivo.</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-capture" class="primary" disabled>Escanear carta</button>
+        <label class="button secondary">
+          Tomar o subir foto
+          <input id="file-input" type="file" accept="image/*" capture="environment" hidden />
+        </label>
+      </div>
+      <p class="hint muted">Tip: buena luz, sin reflejos, y que se vea el número de abajo (ej. 025/165).</p>
+    </section>
+
+    <!-- Buscar a mano -->
+    <section id="view-search" class="view">
+      <form id="search-form" class="search-form">
+        <label>Nombre de la carta
+          <input id="search-name" type="text" placeholder="Ej. Charizard" autocomplete="off" required />
+        </label>
+        <label>Número (opcional)
+          <input id="search-number" type="text" inputmode="numeric" placeholder="Ej. 4 o 4/102" autocomplete="off" />
+        </label>
+        <button class="primary" type="submit">Buscar</button>
+      </form>
+    </section>
+
+    <!-- Candidatos -->
+    <section id="view-results" class="view">
+      <h2 id="results-title">¿Cuál es tu carta?</h2>
+      <p id="results-sub" class="muted"></p>
+      <div id="results-grid" class="grid"></div>
+      <div class="actions">
+        <button id="btn-not-found" class="secondary">No está aquí, buscar a mano</button>
+        <button class="secondary" data-go="scan">Escanear otra</button>
+      </div>
+    </section>
+
+    <!-- Detalle y precio -->
+    <section id="view-detail" class="view">
+      <div class="detail">
+        <img id="detail-img" class="detail-img" alt="" />
+        <div class="detail-info">
+          <h2 id="detail-name"></h2>
+          <p id="detail-meta" class="muted"></p>
+          <div id="variant-chips" class="chips"></div>
+          <div class="price-box">
+            <div class="price-label">Valor estimado</div>
+            <div id="price-main" class="price-main">—</div>
+            <div id="price-source" class="muted small"></div>
+          </div>
+          <table id="price-table" class="price-table"></table>
+          <p class="muted small">Precio para carta suelta en buen estado (Near Mint), sin graduar. Si está maltratada vale menos; graduada (PSA/BGS) puede valer bastante más.</p>
+          <p id="price-updated" class="muted small"></p>
+          <div class="actions">
+            <button id="btn-add" class="primary">Agregar a mi colección</button>
+            <button id="btn-other-options" class="secondary" data-go="results" hidden>No es esta carta</button>
+            <button class="secondary" data-go="scan">Escanear otra</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Colección -->
+    <section id="view-collection" class="view">
+      <div class="collection-total">
+        <div class="price-label">Valor total aproximado</div>
+        <div id="collection-total" class="price-main">—</div>
+      </div>
+      <ul id="collection-list" class="collection-list"></ul>
+      <p id="collection-empty" class="muted">Todavía no has agregado cartas.</p>
+    </section>
+  </main>
+
+  <div id="status" class="status" hidden>
+    <div class="spinner"></div>
+    <span id="status-text">Cargando…</span>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+
+  <footer class="muted small">Datos y precios: <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a> (TCGplayer y Cardmarket). Estimados, no son ofertas de compra.</footer>
+</body>
+</html>

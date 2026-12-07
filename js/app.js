@@ -1,0 +1,452 @@
+import { parseCollectionNumbers, buildVariants, headlinePrice } from './match.js';
+import { identify, searchByName, getCard, getSets, imageUrl } from './api.js';
+import { readCard, warmUp } from './ocr.js';
+
+const $ = (sel) => document.querySelector(sel);
+const CARD_RATIO = 63 / 88; // ancho / alto de una carta
+const STORAGE_KEY = 'pkm-coleccion';
+
+const state = {
+  stream: null,
+  frame: null, // rectángulo del marco en pixeles del video
+  current: null, // carta abierta en detalle
+  variants: [],
+  variantIndex: 0,
+  lastNumber: null,
+};
+
+// ---------- utilidades de interfaz ----------
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined) node.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+function money(amount, currency) {
+  if (typeof amount !== 'number' || !(amount > 0)) return '—';
+  return new Intl.NumberFormat('es-MX', { style: 'currency', currency, currencyDisplay: 'code' }).format(amount);
+}
+
+function setStatus(text) {
+  if (text) {
+    $('#status-text').textContent = text;
+    $('#status').hidden = false;
+  } else {
+    $('#status').hidden = true;
+  }
+}
+
+let toastTimer;
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 2200);
+}
+
+function show(view) {
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+  const tabFor = { scan: 'scan', search: 'search', collection: 'collection' }[view];
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === tabFor));
+  if (view === 'scan') startCamera();
+  else stopCamera();
+  if (view === 'collection') renderCollection();
+  window.scrollTo({ top: 0 });
+}
+
+// ---------- cámara ----------
+
+async function startCamera() {
+  if (state.stream) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $('#camera-off').hidden = false;
+    return;
+  }
+  try {
+    state.stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+    const video = $('#video');
+    video.srcObject = state.stream;
+    await video.play().catch(() => {});
+    $('#camera-off').hidden = true;
+    $('#btn-capture').disabled = false;
+    if (video.videoWidth) layoutCamera();
+    else video.addEventListener('loadedmetadata', layoutCamera, { once: true });
+  } catch (err) {
+    console.warn('Cámara no disponible:', err);
+    $('#camera-off').hidden = false;
+    $('#btn-capture').disabled = true;
+  }
+}
+
+function stopCamera() {
+  if (!state.stream) return;
+  state.stream.getTracks().forEach((t) => t.stop());
+  state.stream = null;
+  $('#video').srcObject = null;
+  $('#btn-capture').disabled = true;
+}
+
+/** Ajusta la caja de la cámara a la proporción real del video y dibuja el marco de la carta. */
+function layoutCamera() {
+  const video = $('#video');
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return;
+
+  const box = $('#camera');
+  const maxW = box.parentElement.clientWidth;
+  const maxH = window.innerHeight * 0.6;
+  const scale = Math.min(maxW / vw, maxH / vh);
+  box.style.width = `${vw * scale}px`;
+  box.style.height = `${vh * scale}px`;
+
+  // Marco de la carta: 85% del alto del video, o 90% del ancho si no cabe
+  let fh = vh * 0.85;
+  let fw = fh * CARD_RATIO;
+  if (fw > vw * 0.9) {
+    fw = vw * 0.9;
+    fh = fw / CARD_RATIO;
+  }
+  const fx = (vw - fw) / 2;
+  const fy = (vh - fh) / 2;
+  state.frame = { x: fx, y: fy, w: fw, h: fh };
+
+  const frame = $('#frame');
+  frame.style.left = `${(fx / vw) * 100}%`;
+  frame.style.top = `${(fy / vh) * 100}%`;
+  frame.style.width = `${(fw / vw) * 100}%`;
+  frame.style.height = `${(fh / vh) * 100}%`;
+}
+
+function captureFrame() {
+  const video = $('#video');
+  const f = state.frame;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(f.w);
+  canvas.height = Math.round(f.h);
+  canvas.getContext('2d').drawImage(video, f.x, f.y, f.w, f.h, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function loadFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const max = 2400;
+      const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('No se pudo abrir la imagen'));
+    };
+    img.src = url;
+  });
+}
+
+// ---------- flujo de escaneo ----------
+
+async function processImage(canvas) {
+  try {
+    setStatus('Preparando el lector…');
+    const { numberText, fullText } = await readCard(canvas, setStatus);
+    const numbers = parseCollectionNumbers(`${numberText}\n${fullText}`);
+    console.log('[OCR] número:', JSON.stringify(numberText), '\n[OCR] completo:', JSON.stringify(fullText), '\n[OCR] pares:', numbers);
+
+    state.lastNumber = numbers[0] || null;
+    if (!numbers.length) {
+      setStatus(null);
+      showResults([], 'No pude leer el número de la carta. Intenta con más luz y sin reflejos, o búscala a mano.');
+      return;
+    }
+
+    setStatus('Buscando la carta…');
+    const matches = await identify(numbers, fullText);
+    setStatus(null);
+
+    const n = numbers[0];
+    const cards = matches.map((m) => m.card);
+    // Preparamos la lista por si la carta que abrimos no es la correcta
+    showResults(cards, cards.length
+      ? `Leí el número ${n.num}/${n.total}. Toca la que se parezca a tu carta.`
+      : `Leí ${n.num}/${n.total}, pero no encontré esa carta. Puedes buscarla a mano.`);
+
+    const [best, second] = matches;
+    const clearWinner = best && (matches.length === 1 || (best.name >= 0.75 && (!second || second.name < 0.5)));
+    if (clearWinner) openDetail(best.card, matches.length > 1);
+  } catch (err) {
+    console.error(err);
+    setStatus(null);
+    toast('Algo falló al leer la carta');
+    showResults([], `Error: ${err.message}. Revisa tu conexión e intenta de nuevo.`);
+  }
+}
+
+function showResults(cards, subtitle, title = '¿Cuál es tu carta?') {
+  $('#results-title').textContent = cards.length ? title : 'No encontré la carta';
+  $('#results-sub').textContent = subtitle;
+  const grid = $('#results-grid');
+  grid.replaceChildren(
+    ...cards.map((c) =>
+      el('button', { class: 'card-option', onclick: () => openDetail(c, cards.length > 1) },
+        el('img', { src: imageUrl(c), alt: c.name, loading: 'lazy' }),
+        el('div', { class: 'name' }, c.name),
+        el('div', { class: 'meta' }, c.set ? `${c.set.name} · ${c.localId}/${c.set.cardCount?.official ?? '?'}` : `#${c.localId}`)
+      )
+    )
+  );
+  show('results');
+}
+
+// ---------- detalle y precios ----------
+
+async function openDetail(cardOrSummary, hasAlternatives = false) {
+  $('#btn-other-options').hidden = !hasAlternatives;
+  try {
+    let card = cardOrSummary;
+    if (!card.pricing) {
+      // Los resultados de búsqueda vienen resumidos: pedimos la ficha completa con precios
+      setStatus('Buscando precio…');
+      card = await getCard(card.id);
+    }
+    setStatus(null);
+    if (!card) throw new Error('No encontré los datos de esa carta');
+
+    state.current = card;
+    state.variants = buildVariants(card.pricing);
+    state.variantIndex = 0;
+
+    $('#detail-img').src = imageUrl(card, 'high') || '';
+    $('#detail-img').alt = card.name;
+    $('#detail-name').textContent = card.name;
+    const total = card.set?.cardCount?.official;
+    $('#detail-meta').textContent = [
+      card.set?.name,
+      `#${card.localId}${total ? '/' + total : ''}`,
+      card.rarity,
+    ].filter(Boolean).join(' · ');
+
+    renderPrices();
+    show('detail');
+  } catch (err) {
+    console.error(err);
+    setStatus(null);
+    toast(err.message);
+  }
+}
+
+function renderPrices() {
+  const card = state.current;
+  const variants = state.variants;
+  const v = variants[state.variantIndex];
+
+  $('#variant-chips').replaceChildren(
+    ...(variants.length > 1
+      ? variants.map((variant, i) =>
+          el('button', {
+            class: `chip${i === state.variantIndex ? ' active' : ''}`,
+            onclick: () => { state.variantIndex = i; renderPrices(); },
+          }, variant.label))
+      : [])
+  );
+
+  const head = headlinePrice(v);
+  $('#price-main').textContent = head ? money(head.amount, head.currency) : 'Sin precio';
+  $('#price-source').textContent = head
+    ? `${v.label} · ${head.source}`
+    : 'No hay precios publicados para esta carta. Puede ser muy nueva, rara o de una edición sin mercado.';
+
+  const rows = [];
+  if (v?.usd) {
+    const link = v.usd.productId
+      ? el('a', { href: `https://www.tcgplayer.com/product/${v.usd.productId}`, target: '_blank', rel: 'noopener' }, 'ver')
+      : null;
+    rows.push(el('tr', {}, el('th', { colspan: 2 }, 'TCGplayer (EE. UU.) ', link)));
+    rows.push(el('tr', {}, el('td', {}, 'Más bajo'), el('td', {}, money(v.usd.low, 'USD'))));
+    rows.push(el('tr', {}, el('td', {}, 'Mercado'), el('td', {}, money(v.usd.market, 'USD'))));
+    rows.push(el('tr', {}, el('td', {}, 'Medio'), el('td', {}, money(v.usd.mid, 'USD'))));
+    rows.push(el('tr', {}, el('td', {}, 'Más alto publicado'), el('td', {}, money(v.usd.high, 'USD'))));
+  }
+  if (v?.eur) {
+    rows.push(el('tr', {}, el('th', { colspan: 2 }, 'Cardmarket (Europa)')));
+    rows.push(el('tr', {}, el('td', {}, 'Más bajo'), el('td', {}, money(v.eur.low, 'EUR'))));
+    rows.push(el('tr', {}, el('td', {}, 'Tendencia'), el('td', {}, money(v.eur.trend, 'EUR'))));
+    rows.push(el('tr', {}, el('td', {}, 'Promedio 30 días'), el('td', {}, money(v.eur.avg30, 'EUR'))));
+  }
+  $('#price-table').replaceChildren(...rows);
+
+  const updated = card.pricing?.tcgplayer?.updated || card.pricing?.cardmarket?.updated;
+  $('#price-updated').textContent = updated
+    ? `Precios actualizados: ${new Date(updated).toLocaleDateString('es-MX', { dateStyle: 'medium' })}`
+    : '';
+  $('#btn-add').disabled = !head;
+}
+
+// ---------- colección (se guarda solo en este teléfono) ----------
+
+function loadCollection() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCollection(items) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  updateCount(items);
+}
+
+function updateCount(items = loadCollection()) {
+  const badge = $('#collection-count');
+  badge.textContent = items.length;
+  badge.hidden = !items.length;
+}
+
+function addCurrent() {
+  const card = state.current;
+  const v = state.variants[state.variantIndex];
+  const head = headlinePrice(v);
+  if (!card || !head) return;
+  const items = loadCollection();
+  items.push({
+    uid: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: card.id,
+    name: card.name,
+    set: card.set?.name || '',
+    number: `${card.localId}${card.set?.cardCount?.official ? '/' + card.set.cardCount.official : ''}`,
+    variant: v.label,
+    image: imageUrl(card),
+    amount: head.amount,
+    currency: head.currency,
+    addedAt: new Date().toISOString(),
+  });
+  saveCollection(items);
+  toast('Agregada a tu colección');
+}
+
+function renderCollection() {
+  const items = loadCollection();
+  $('#collection-empty').hidden = items.length > 0;
+
+  const totals = {};
+  for (const it of items) totals[it.currency] = (totals[it.currency] || 0) + it.amount;
+  const parts = Object.entries(totals).map(([cur, amt]) => money(amt, cur));
+  $('#collection-total').textContent = parts.length ? parts.join(' + ') : '—';
+
+  $('#collection-list').replaceChildren(
+    ...items
+      .slice()
+      .reverse()
+      .map((it) =>
+        el('li', {},
+          el('img', { src: it.image, alt: '', loading: 'lazy' }),
+          el('div', { class: 'info' },
+            el('b', {}, it.name),
+            el('span', { class: 'muted small' }, `${it.set} · ${it.number} · ${it.variant}`)
+          ),
+          el('div', { class: 'price' }, money(it.amount, it.currency)),
+          el('button', {
+            class: 'link-danger',
+            'aria-label': `Quitar ${it.name}`,
+            onclick: () => {
+              saveCollection(loadCollection().filter((x) => x.uid !== it.uid));
+              renderCollection();
+            },
+          }, '✕')
+        )
+      )
+  );
+}
+
+// ---------- búsqueda manual ----------
+
+async function runSearch(event) {
+  event.preventDefault();
+  const name = $('#search-name').value.trim();
+  const numRaw = $('#search-number').value.trim();
+  if (!name) return;
+  const m = numRaw.match(/(\d+)/);
+  const num = m ? parseInt(m[1], 10) : null;
+  try {
+    setStatus('Buscando…');
+    const results = await searchByName(name, num);
+    setStatus(null);
+    showResults(results, results.length
+      ? `${results.length} resultado${results.length === 1 ? '' : 's'}${results.length === 60 ? ' (mostrando los primeros 60)' : ''}. Toca tu carta.`
+      : 'Sin resultados. Revisa cómo se escribe el nombre (en inglés o español).', 'Resultados');
+  } catch (err) {
+    setStatus(null);
+    toast('No se pudo buscar. Revisa tu conexión.');
+  }
+}
+
+// ---------- arranque ----------
+
+function init() {
+  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => show(t.dataset.view)));
+  document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => show(b.dataset.go)));
+
+  $('#btn-capture').addEventListener('click', () => {
+    if (!state.frame) return;
+    processImage(captureFrame());
+  });
+
+  $('#file-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      processImage(await loadFile(file));
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $('#btn-not-found').addEventListener('click', () => {
+    $('#search-number').value = state.lastNumber ? `${state.lastNumber.num}/${state.lastNumber.total}` : '';
+    show('search');
+    $('#search-name').focus();
+  });
+
+  $('#search-form').addEventListener('submit', runSearch);
+  $('#btn-add').addEventListener('click', addCurrent);
+  window.addEventListener('resize', layoutCamera);
+
+  updateCount();
+  show('scan');
+
+  // Precargas en segundo plano
+  getSets().catch(() => {});
+  if (window.Tesseract) warmUp();
+  else window.addEventListener('load', () => window.Tesseract && warmUp());
+}
+
+// Para pruebas desde la consola: window.__scanner.processImageUrl('https://…/carta.png')
+window.__scanner = {
+  async processImageUrl(url) {
+    const blob = await (await fetch(url)).blob();
+    return processImage(await loadFile(blob));
+  },
+};
+
+init();
